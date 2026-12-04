@@ -22,13 +22,15 @@ Anything CloudVolume can read works as a path: `gs://`, `s3://`, `file://`,
 ## Install
 
 ```bash
-pip install napari-gcs
+pip install git+https://github.com/conncslab/napari-gcs.git
 ```
+
+The repository is private: you need a GitHub account with access to it.
 
 napari needs a Qt backend. If you do not have one yet:
 
 ```bash
-pip install "napari[pyqt6]" napari-gcs
+pip install "napari[pyqt6]"
 ```
 
 ### Google Cloud credentials
@@ -116,16 +118,6 @@ pytest
 
 The tests build small precomputed volumes on local disk (`file://`) and use
 napari's viewer model, so they need neither cloud access nor a display.
-
-### Releasing
-
-`.github/workflows/release.yml` publishes to PyPI when a `v*` tag is pushed,
-using PyPI trusted publishing. Set up the trusted publisher for the project
-on PyPI first, bump `__version__` in `src/napari_gcs/__init__.py`, then tag:
-
-```bash
-git tag v0.1.0 && git push --tags
-```
 
 ## License
 
