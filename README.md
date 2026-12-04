@@ -109,16 +109,6 @@ other than precomputed (zarr, n5, …) are skipped with a notice.
 - **Saving into sharded volumes is not supported**; reading them is.
 - **The edit region is held in memory** (64 M voxels at most).
 
-## Development
-
-```bash
-pip install -e ".[testing]"
-pytest
-```
-
-The tests build small precomputed volumes on local disk (`file://`) and use
-napari's viewer model, so they need neither cloud access nor a display.
-
 ## License
 
 BSD-3-Clause
