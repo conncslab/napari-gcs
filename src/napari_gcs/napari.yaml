@@ -1,0 +1,19 @@
+name: napari-gcs
+display_name: napari GCS
+visibility: public
+categories: ["IO", "Annotation"]
+contributions:
+  commands:
+    - id: napari-gcs.get_reader
+      python_name: napari_gcs._reader:get_reader
+      title: Open a precomputed volume or a Neuroglancer link
+    - id: napari-gcs.widget
+      python_name: napari_gcs._widget:GCSWidget
+      title: GCS / Neuroglancer
+  readers:
+    - command: napari-gcs.get_reader
+      accepts_directories: false
+      filename_patterns: ["gs://*", "s3://*", "precomputed://*", "file://*", "http://*", "https://*"]
+  widgets:
+    - command: napari-gcs.widget
+      display_name: GCS / Neuroglancer
