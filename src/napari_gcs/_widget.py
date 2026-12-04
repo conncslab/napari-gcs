@@ -24,7 +24,6 @@ from qtpy.QtWidgets import (
 
 from . import neuroglancer as ng
 from . import viewer_ops as ops
-from . import volume as vol
 
 
 class GCSWidget(QWidget):
@@ -40,10 +39,7 @@ class GCSWidget(QWidget):
         self.open_button.clicked.connect(self.open)
 
         self.edit_button = QPushButton("Edit selected layer")
-        self.edit_button.setToolTip(
-            "Load the selected segmentation as an editable Labels layer.\n"
-            "Region: the selected rectangle, else the whole volume if small, else the view."
-        )
+        self.edit_button.setToolTip("Load the selected segmentation as an editable Labels layer")
         self.edit_button.clicked.connect(self.edit)
         self.save_button = QPushButton("Save")
         self.save_button.setToolTip("Write the changed chunks back to where the layer was opened from")
@@ -167,36 +163,24 @@ class GCSWidget(QWidget):
         if layer is None:
             self._say("Select a segmentation layer opened from GCS.")
             return
-        try:
-            if ops.is_editable_copy(layer):
-                if ops.has_unsaved_changes(layer) and not self._confirm(
-                    "Discard unsaved changes and reload this region from the server?"
-                ):
-                    return
-                md = layer.metadata[ops.KEY]
-                path = md["source"]
-                region, request = (tuple(md["start"]), tuple(md["stop"]), "same"), None
-            else:
-                path = ops.source_of(layer)
-                if path is None:
-                    self._say("Select a segmentation layer opened from GCS.")
-                    return
-                region, request = None, ops.area_request(self.viewer)  # what the viewer shows, read now
-        except Exception as exc:
-            self._fail(exc)
-            return
-
-        def work():
-            area = region or ops.resolve_area(request, vol.read_meta(path))
-            return area, ops.prepare_edit(path, *area[:2])
+        if ops.is_editable_copy(layer):
+            if ops.has_unsaved_changes(layer) and not self._confirm(
+                "Discard unsaved changes and reload from the server?"
+            ):
+                return
+            path = layer.metadata[ops.KEY]["source"]
+        else:
+            path = ops.source_of(layer)
+            if path is None:
+                self._say("Select a segmentation layer opened from GCS.")
+                return
 
         def done(result):
-            (begin, end, kind), data = result
+            begin, end, data = result
             ops.apply_edit(self.viewer, layer, path, begin, end, data)
-            size = " × ".join(str(b - a) for a, b in zip(begin, end))
-            self._say(f"Editing a {size} voxel region ({kind}) of {path}. Paint, then Save.")
+            self._say(f"Editing {path}. Paint, then Save.")
 
-        self._run("Downloading the region to edit…", work, done)
+        self._run("Downloading the volume to edit…", lambda: ops.prepare_edit(path), done)
 
     def save(self) -> None:
         try:
@@ -237,7 +221,7 @@ class GCSWidget(QWidget):
     def reload(self) -> None:
         layer = self.viewer.layers.selection.active
         if layer is not None and ops.is_editable_copy(layer):
-            self.edit()  # an edit copy reloads its region from the server
+            self.edit()  # an edit copy reloads from the server
             return
         try:
             path = ops.reload_target(layer)

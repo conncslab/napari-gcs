@@ -1,8 +1,8 @@
 """Read and write Neuroglancer viewer states.
 
-Only the parts of a state that this plugin uses are interpreted: image,
-segmentation and annotation layers, the global coordinate space, the
-position and the cross-section zoom. All coordinates are converted to
+Only the parts of a state that this plugin uses are interpreted: image and
+segmentation layers, the global coordinate space, the position and the
+cross-section zoom. Annotations are ignored. All coordinates are converted to
 nanometres in (z, y, x) order, which is the world space the plugin uses in
 napari.
 """
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -30,22 +29,12 @@ def default_base_url() -> str:
 
 
 @dataclass
-class Annotation:
-    """A point or an axis-aligned box, in nanometres (z, y, x)."""
-
-    kind: str  # "point" or "box"
-    points_nm: list[ZYX]  # one point, or the two opposite corners of a box
-    description: str = ""
-
-
-@dataclass
 class Layer:
     name: str
-    type: str  # "image", "segmentation", "annotation" or another Neuroglancer type
+    type: str  # "image", "segmentation" or another Neuroglancer type
     source: str | None  # CloudVolume path for precomputed sources, otherwise None
     visible: bool = True
     contrast_range: tuple[float, float] | None = None
-    annotations: list[Annotation] = field(default_factory=list)
     raw: dict = field(default_factory=dict)
 
 
@@ -141,35 +130,6 @@ def _to_zyx(coords: list[float], order: list[str], scales: dict[str, float]) -> 
     return (values.get("z", 0.0), values.get("y", 0.0), values.get("x", 0.0))
 
 
-def _annotation_space(layer: dict, order: list[str], scales: dict[str, float]):
-    """Coordinate space of an annotation layer: its own, if it declares one."""
-    source = layer.get("source")
-    if isinstance(source, list):
-        source = source[0] if source else None
-    if isinstance(source, dict):
-        out = (source.get("transform") or {}).get("outputDimensions")
-        if out:
-            return list(out.keys()), _dimension_scales(out)
-    return order, scales
-
-
-def _parse_annotations(layer: dict, order, scales) -> list[Annotation]:
-    order, scales = _annotation_space(layer, order, scales)
-    result = []
-    for item in layer.get("annotations") or []:
-        kind = item.get("type")
-        description = item.get("description") or ""
-        if kind == "point" and "point" in item:
-            result.append(Annotation("point", [_to_zyx(item["point"], order, scales)], description))
-        elif kind == "axis_aligned_bounding_box" and "pointA" in item and "pointB" in item:
-            a = _to_zyx(item["pointA"], order, scales)
-            b = _to_zyx(item["pointB"], order, scales)
-            lo = tuple(min(p, q) for p, q in zip(a, b))
-            hi = tuple(max(p, q) for p, q in zip(a, b))
-            result.append(Annotation("box", [lo, hi], description))
-    return result
-
-
 def _contrast_range(layer: dict) -> tuple[float, float] | None:
     control = (layer.get("shaderControls") or {}).get("normalized")
     if isinstance(control, dict) and isinstance(control.get("range"), list):
@@ -219,7 +179,6 @@ def parse_state(state: dict) -> ViewerState:
                 source=precomputed_path(raw.get("source")),
                 visible=bool(raw.get("visible", True)) and not raw.get("archived", False),
                 contrast_range=_contrast_range(raw) if kind == "image" else None,
-                annotations=_parse_annotations(raw, order, scales) if kind == "annotation" else [],
                 raw=raw,
             )
         )
@@ -243,41 +202,6 @@ def image_layer(name: str, path: str, visible: bool = True, contrast_range=None)
 
 def segmentation_layer(name: str, path: str, visible: bool = True) -> dict:
     layer = {"type": "segmentation", "source": f"precomputed://{path}", "name": name}
-    if not visible:
-        layer["visible"] = False
-    return layer
-
-
-def annotation_layer(
-    name: str, annotations: list[Annotation], voxel_size_nm: ZYX, visible: bool = True
-) -> dict:
-    """Local annotation layer; coordinates follow the state's dimensions."""
-    vz, vy, vx = voxel_size_nm
-
-    def units(p: ZYX) -> list[float]:
-        z, y, x = p
-        return [x / vx, y / vy, z / vz]
-
-    items = []
-    for a in annotations:
-        item = {"id": secrets.token_hex(20)}
-        if a.kind == "point":
-            item.update(type="point", point=units(a.points_nm[0]))
-        else:
-            item.update(
-                type="axis_aligned_bounding_box",
-                pointA=units(a.points_nm[0]),
-                pointB=units(a.points_nm[1]),
-            )
-        if a.description:
-            item["description"] = a.description
-        items.append(item)
-    layer = {
-        "type": "annotation",
-        "source": "local://annotations",
-        "name": name,
-        "annotations": items,
-    }
     if not visible:
         layer["visible"] = False
     return layer

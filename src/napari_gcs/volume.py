@@ -205,14 +205,6 @@ def lazy_levels(meta: VolumeMeta) -> list[da.Array]:
     return levels
 
 
-def clip_box(meta: VolumeMeta, start: XYZ, stop: XYZ) -> tuple[XYZ, XYZ]:
-    lo = tuple(max(int(a), b) for a, b in zip(start, meta.start))
-    hi = tuple(min(int(a), b) for a, b in zip(stop, meta.stop))
-    if any(h <= l for l, h in zip(lo, hi)):
-        raise ValueError("The requested region does not overlap the volume")
-    return lo, hi
-
-
 def read_region(path: str, start: XYZ, stop: XYZ, mip: int = 0) -> np.ndarray:
     """Download a region, bypassing the cache. Returns (c, z, y, x)."""
     cv = open_cv(path, mip, cached=False)

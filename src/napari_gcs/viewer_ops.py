@@ -10,7 +10,6 @@ Neuroglancer's physical space.
 
 from __future__ import annotations
 
-import math
 import weakref
 from dataclasses import dataclass, field
 
@@ -20,7 +19,6 @@ from . import neuroglancer as ng
 from . import volume as vol
 
 KEY = "napari_gcs"  # metadata key on layers this plugin manages
-MAX_EDIT_VOXELS = 64 * 1024 * 1024  # largest region loaded for editing
 
 LayerData = tuple  # (data, kwargs, layer_type), as napari readers return
 
@@ -93,63 +91,6 @@ def volume_layer_data(
     return (data, kwargs, "image")
 
 
-def _snap_z(z: float, reference: vol.VolumeMeta | None) -> float:
-    """Move z to the centre of the voxel plane it falls in (napari shows that plane)."""
-    if reference is None:
-        return z
-    rz = reference.resolution_zyx[0]
-    return (math.floor(z / rz) + 0.5) * rz
-
-
-def annotation_layer_data(layer: ng.Layer, reference: vol.VolumeMeta | None) -> list[LayerData]:
-    res = reference.resolution_zyx if reference else (1.0, 1.0, 1.0)
-    pixel = max(res[1], res[2])
-    out = []
-    points = [a for a in layer.annotations if a.kind == "point"]
-    boxes = [a for a in layer.annotations if a.kind == "box"]
-    if points:
-        data = np.array([[_snap_z(p.points_nm[0][0], reference), *p.points_nm[0][1:]] for p in points])
-        out.append(
-            (
-                data,
-                dict(
-                    name=layer.name,
-                    features={"description": [p.description for p in points]},
-                    text={"string": "{description}", "color": "yellow", "size": 10, "anchor": "upper_left"},
-                    face_color="yellow",
-                    border_color="black",
-                    size=10 * pixel,
-                    visible=layer.visible,
-                    metadata={KEY: {"kind": "annotation"}},
-                ),
-                "points",
-            )
-        )
-    if boxes:
-        shapes = []
-        for box in boxes:
-            (z0, y0, x0), (z1, y1, x1) = box.points_nm
-            z = _snap_z((z0 + z1) / 2, reference)
-            shapes.append(np.array([[z, y0, x0], [z, y0, x1], [z, y1, x1], [z, y1, x0]]))
-        out.append(
-            (
-                shapes,
-                dict(
-                    name=f"{layer.name} boxes" if points else layer.name,
-                    shape_type="rectangle",
-                    edge_color="cyan",
-                    face_color="transparent",
-                    edge_width=2 * pixel,
-                    features={"description": [b.description for b in boxes]},
-                    visible=layer.visible,
-                    metadata={KEY: {"kind": "boxes", "boxes_nm": [b.points_nm for b in boxes]}},
-                ),
-                "shapes",
-            )
-        )
-    return out
-
-
 def prepare_open(text: str) -> OpenResult:
     """Read a Neuroglancer link or a precomputed path into layer data."""
     text = text.strip()
@@ -161,15 +102,15 @@ def prepare_open(text: str) -> OpenResult:
 
     result = OpenResult([], state.position_nm, state.nm_per_pixel, state.selected_layer)
     metas: dict[str, vol.VolumeMeta] = {}
-    for layer in state.layers:
+    layers = [l for l in state.layers if l.type != "annotation"]  # annotations are not carried over
+    for layer in layers:
         if layer.source and layer.source not in metas:
             try:
                 metas[layer.source] = vol.read_meta(layer.source)
             except Exception as exc:  # report and keep opening the other layers
                 result.warnings.append(f"{layer.name}: could not open {layer.source} ({exc})")
-    reference = next(iter(metas.values()), None)
 
-    for layer in state.layers:
+    for layer in layers:
         if layer.source:
             meta = metas.get(layer.source)
             if meta is None:
@@ -177,10 +118,8 @@ def prepare_open(text: str) -> OpenResult:
             kind = layer.type if layer.type in ("image", "segmentation") else meta.layer_type
             name = layer.name or _name_from_path(meta.path)
             result.layers.append(volume_layer_data(meta, name, kind, layer.visible, layer.contrast_range))
-        elif layer.type == "annotation":
-            result.layers.extend(annotation_layer_data(layer, reference))
         else:
-            result.warnings.append(f"{layer.name}: skipped (not a precomputed or annotation layer)")
+            result.warnings.append(f"{layer.name}: skipped (not a precomputed layer)")
     return result
 
 
@@ -237,81 +176,10 @@ def has_unsaved_changes(layer) -> bool:
     return s is not None and not np.array_equal(np.asarray(layer.data), s.original)
 
 
-def _box_from_shapes(viewer):
-    """World bounds (z, y, x) of the selected rectangle, or of the first one."""
-    from napari.layers import Shapes
-
-    active = viewer.layers.selection.active
-    candidates = [active] if isinstance(active, Shapes) else []
-    candidates += [
-        l for l in viewer.layers
-        if isinstance(l, Shapes) and (l.metadata.get(KEY) or {}).get("kind") == "boxes" and l is not active
-    ]
-    for layer in candidates:
-        if not len(layer.data):
-            continue
-        index = min(layer.selected_data) if layer.selected_data else 0
-        verts = np.asarray(layer.data[index], dtype=float)
-        nd = verts.shape[1]
-        world = verts * np.asarray(layer.scale)[-nd:] + np.asarray(layer.translate)[-nd:]
-        lo, hi = world.min(axis=0), world.max(axis=0)
-        if nd == 2:
-            z = viewer.dims.point[viewer.dims.ndim - 3] if viewer.dims.ndim >= 3 else 0.0
-            lo, hi = np.r_[z, lo], np.r_[z, hi]
-        return lo, hi
-    return None
-
-
-def _nm_box_to_voxels(lo, hi, meta: vol.VolumeMeta):
-    res = np.asarray(meta.resolution_zyx)
-    start = np.floor(np.asarray(lo) / res).astype(int)
-    stop = np.maximum(np.ceil(np.asarray(hi) / res).astype(int), start + 1)
-    (z0, y0, x0), (z1, y1, x1) = start, stop
-    return (int(x0), int(y0), int(z0)), (int(x1), int(y1), int(z1))
-
-
-@dataclass
-class AreaRequest:
-    """What the viewer shows, captured in the main thread to pick an edit region later."""
-
-    box_nm: tuple | None  # (lo, hi) of the selected or first rectangle, (z, y, x)
-    view_nm: tuple | None  # (lo, hi) of the visible area, if the canvas size is known
-
-
-def area_request(viewer) -> AreaRequest:
-    view = None
-    canvas = getattr(viewer, "_canvas_size", None)
-    if canvas:
-        height, width = canvas
-        nm = 1.0 / viewer.camera.zoom
-        cy, cx = viewer.camera.center[-2:]
-        z = viewer.dims.point[viewer.dims.ndim - 3] if viewer.dims.ndim >= 3 else 0.0
-        view = ((z, cy - height / 2 * nm, cx - width / 2 * nm), (z, cy + height / 2 * nm, cx + width / 2 * nm))
-    return AreaRequest(_box_from_shapes(viewer), view)
-
-
-def resolve_area(request: AreaRequest, meta: vol.VolumeMeta) -> tuple[vol.XYZ, vol.XYZ, str]:
-    """Region to load for editing: a drawn box, the whole volume if small, or the view."""
-    if request.box_nm is not None:
-        start, stop = vol.clip_box(meta, *_nm_box_to_voxels(*request.box_nm, meta))
-        return start, stop, "box"
-    if int(np.prod(meta.base.size)) <= MAX_EDIT_VOXELS:
-        return meta.start, meta.stop, "volume"
-    if request.view_nm is None:
-        raise ValueError("The volume is large: draw a rectangle in a Shapes layer to choose the region to edit")
-    start, stop = vol.clip_box(meta, *_nm_box_to_voxels(*request.view_nm, meta))
-    if int(np.prod(np.subtract(stop, start))) > MAX_EDIT_VOXELS:
-        raise ValueError("The visible region is too large to edit: zoom in or draw a rectangle")
-    return start, stop, "view"
-
-
-def work_area(viewer, meta: vol.VolumeMeta) -> tuple[vol.XYZ, vol.XYZ, str]:
-    return resolve_area(area_request(viewer), meta)
-
-
-def prepare_edit(path: str, start: vol.XYZ, stop: vol.XYZ) -> np.ndarray:
-    """Download the region fresh from the server, (z, y, x)."""
-    return vol.read_region(path, start, stop)[0]
+def prepare_edit(path: str) -> tuple[vol.XYZ, vol.XYZ, np.ndarray]:
+    """Download the whole volume fresh from the server: (start, stop, data (z, y, x))."""
+    meta = vol.read_meta(path)
+    return meta.start, meta.stop, vol.read_region(path, meta.start, meta.stop)[0]
 
 
 def apply_edit(viewer, source_layer, path: str, start: vol.XYZ, stop: vol.XYZ, data: np.ndarray):
@@ -490,26 +358,14 @@ def _unique(name: str, used: set[str]) -> str:
     return candidate
 
 
-def _world(layer, coords: np.ndarray, viewer) -> np.ndarray:
-    """Data coordinates of a Points/Shapes layer → world (z, y, x)."""
-    coords = np.asarray(coords, dtype=float)
-    nd = coords.shape[1]
-    world = coords * np.asarray(layer.scale)[-nd:] + np.asarray(layer.translate)[-nd:]
-    if nd == 2:
-        z = viewer.dims.point[viewer.dims.ndim - 3] if viewer.dims.ndim >= 3 else 0.0
-        world = np.c_[np.full(len(world), z), world]
-    return world[:, -3:]
-
-
 def build_link(viewer, base_url: str | None = None) -> tuple[str, list[str]]:
     """Neuroglancer link for what the viewer shows. Returns (url, warnings)."""
-    from napari.layers import Labels, Points, Shapes
+    from napari.layers import Labels
 
     volumes = [l for l in viewer.layers if (l.metadata.get(KEY) or {}).get("source")]
     if not volumes:
         raise ValueError("No GCS layers in the viewer to link")
     res = tuple(volumes[0].metadata[KEY]["resolution_zyx"])
-    rz = res[0]
 
     ng_layers: list[dict] = []
     by_path: dict[str, dict] = {}
@@ -530,26 +386,6 @@ def build_link(viewer, base_url: str | None = None) -> tuple[str, list[str]]:
                 entry = ng.image_layer(name, path, layer.visible, getattr(layer, "contrast_limits", None))
             by_path[path] = entry
             ng_layers.append(entry)
-        elif isinstance(layer, Points):
-            if not len(layer.data):
-                continue
-            world = _world(layer, layer.data, viewer)
-            notes = layer.features["description"] if "description" in layer.features else [""] * len(world)
-            anns = [ng.Annotation("point", [tuple(p)], str(d) if d is not None else "") for p, d in zip(world, notes)]
-            ng_layers.append(ng.annotation_layer(_unique(layer.name, used), anns, res, layer.visible))
-        elif isinstance(layer, Shapes):
-            if not len(layer.data):
-                continue
-            notes = layer.features["description"] if "description" in layer.features else [""] * len(layer.data)
-            anns = []
-            for verts, d in zip(layer.data, notes):
-                world = _world(layer, verts, viewer)
-                lo, hi = world.min(axis=0), world.max(axis=0)
-                if hi[0] - lo[0] < rz:  # flat rectangle: span its voxel plane
-                    lo[0] = math.floor(lo[0] / rz) * rz
-                    hi[0] = lo[0] + rz
-                anns.append(ng.Annotation("box", [tuple(lo), tuple(hi)], str(d) if d is not None else ""))
-            ng_layers.append(ng.annotation_layer(_unique(layer.name, used), anns, res, layer.visible))
         elif isinstance(layer, Labels):
             warnings.append(f"'{layer.name}' is not saved to GCS, so it is not in the link")
         else:
