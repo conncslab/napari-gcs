@@ -25,12 +25,12 @@ Anything CloudVolume can read works as a path: `gs://`, `s3://`, `file://`,
 pip install git+https://github.com/conncslab/napari-gcs.git
 ```
 
-The repository is private: you need a GitHub account with access to it.
+pip needs [git](https://git-scm.com/downloads) on the PATH to install from GitHub.
 
-napari needs a Qt backend. If you do not have one yet:
+napari needs a Qt backend. If you do not have napari yet, install both at once:
 
 ```bash
-pip install "napari[pyqt6]"
+pip install "napari[pyqt6]" git+https://github.com/conncslab/napari-gcs.git
 ```
 
 ### Google Cloud credentials
