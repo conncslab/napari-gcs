@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import threading
+import weakref
 from typing import Callable
 
+from dask.callbacks import Callback
 from napari.qt.threading import create_worker
+from napari.settings import get_settings
 from napari.utils.notifications import show_error
 from napari.layers import Labels
 from qtpy.QtWidgets import (
@@ -17,13 +21,64 @@ from qtpy.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+from qtpy.QtCore import QTimer
 
 from . import neuroglancer as ng
 from . import viewer_ops as ops
+
+
+class _StreamWatch(Callback):
+    """Notices when napari reads chunks of a streamed GCS layer.
+
+    napari reads the visible part of a layer with a dask computation, by
+    default in the main thread, so the window does not repaint until it is
+    done. The widget is told at the start and end of each one.
+    """
+
+    def __init__(self, widget):
+        super().__init__()
+        self._widget = weakref.ref(widget)
+        self._lock = threading.Lock()
+        self._running: set[int] = set()
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._running)
+
+    def _start(self, dsk):
+        if any("napari-gcs" in str(key) for key in dsk):
+            with self._lock:
+                self._running.add(id(dsk))
+            self._changed()
+
+    def _finish(self, dsk, state, errored):
+        with self._lock:
+            if id(dsk) not in self._running:
+                return
+            self._running.discard(id(dsk))
+        self._changed()
+
+    def _changed(self) -> None:
+        widget = self._widget()
+        if widget is None:
+            self.stop()
+        elif threading.current_thread() is threading.main_thread():
+            try:
+                widget._show_activity(paint=True)
+            except RuntimeError:  # the Qt widget was deleted
+                self.stop()
+        # in other threads, the widget's timer picks the change up
+
+    def stop(self) -> None:
+        try:
+            self.unregister()
+        except KeyError:
+            pass
 
 
 class GCSWidget(QWidget):
@@ -31,6 +86,7 @@ class GCSWidget(QWidget):
         super().__init__()
         self.viewer = napari_viewer
         self._worker = None
+        self._activity: str | None = None  # what the running action is doing
 
         self.source = QLineEdit()
         self.source.setPlaceholderText("Neuroglancer link or gs://bucket/path")
@@ -52,8 +108,15 @@ class GCSWidget(QWidget):
         self.link_button.clicked.connect(self.copy_link)
         self.base_url = QLineEdit(ng.default_base_url())
 
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setFixedWidth(80)
+        self.busy_text = QLabel("")
         self.status = QLabel("")
         self.status.setWordWrap(True)
+        self._clear_status = QTimer(self)
+        self._clear_status.setSingleShot(True)
+        self._clear_status.timeout.connect(lambda: self.status.setText(""))
 
         open_box = QGroupBox("Open")
         row = QHBoxLayout(open_box)
@@ -75,6 +138,10 @@ class GCSWidget(QWidget):
         layout.addWidget(open_box)
         layout.addWidget(edit_box)
         layout.addWidget(share_box)
+        busy_row = QHBoxLayout()
+        busy_row.addWidget(self.busy_bar)
+        busy_row.addWidget(self.busy_text, 1)
+        layout.addLayout(busy_row)
         layout.addWidget(self.status)
         layout.addStretch()
 
@@ -88,10 +155,42 @@ class GCSWidget(QWidget):
         self.viewer.layers.selection.events.active.connect(self._update_buttons)
         self._update_buttons()
 
+        self._watch = _StreamWatch(self)
+        self._watch.register()
+        self.destroyed.connect(self._watch.stop)
+        self._poll = QTimer(self)  # for loading that happens outside the main thread
+        self._poll.timeout.connect(self._show_activity)
+        self._poll.start(200)
+        self._show_activity()
+
+        # Read streamed chunks in the background, so napari does not freeze
+        # while they download. This is napari's own setting, kept after closing.
+        experimental = get_settings().experimental
+        if not experimental.async_:
+            experimental.async_ = True
+            self._say("Turned on Render Layers Asynchronously (Preferences → Experimental), "
+                      "so napari does not freeze while images load.")
+
     # ---------------------------------------------------------- helpers
 
-    def _say(self, text: str) -> None:
+    def _say(self, text: str, seconds: float | None = None) -> None:
+        """Show a message; with seconds, clear it after that long."""
+        self._clear_status.stop()
         self.status.setText(text)
+        if seconds:
+            self._clear_status.start(int(seconds * 1000))
+
+    def _show_activity(self, paint: bool = False) -> None:
+        """Show the loading bar while an action runs or napari reads GCS chunks."""
+        text = self._activity or ("Loading image…" if self._watch.busy else "")
+        if text == self.busy_text.text():
+            return
+        self.busy_text.setText(text)
+        self.busy_bar.setRange(0, 0 if text else 1)  # moving bar when busy, empty when idle
+        self.busy_bar.setValue(0)
+        if paint:  # napari is busy in this thread: draw now, not when the event loop is free
+            self.busy_bar.repaint()
+            self.busy_text.repaint()
 
     def _fail(self, error: Exception) -> None:
         self._say(f"Error: {error}")
@@ -112,7 +211,9 @@ class GCSWidget(QWidget):
         """Run work() in a thread, then done(result) in the main thread."""
         if self._worker is not None:
             return
-        self._say(message)
+        self._say("")
+        self._activity = message
+        self._show_activity()
         worker = create_worker(work, _start_thread=False, _ignore_errors=True)
 
         def on_returned(result):
@@ -123,6 +224,8 @@ class GCSWidget(QWidget):
 
         def on_finished():
             self._worker = None
+            self._activity = None
+            self._show_activity()
             self._update_buttons()
 
         worker.returned.connect(on_returned)
@@ -211,4 +314,4 @@ class GCSWidget(QWidget):
             self._fail(exc)
             return
         QApplication.clipboard().setText(url)
-        self._say("\n".join(["Neuroglancer link copied to the clipboard."] + warnings))
+        self._say("\n".join(["Neuroglancer link copied to the clipboard."] + warnings), seconds=4)

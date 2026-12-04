@@ -96,6 +96,11 @@ skipped with a notice.
 
 ## Notes and limits
 
+- **Opening the widget turns on napari's Render Layers Asynchronously**
+  setting (Preferences → Experimental), so napari keeps responding while
+  image chunks download; a part not yet downloaded is blank for a moment.
+  The setting stays on after closing the widget; you can turn it off there.
+
 - **Segmentations are read whole and fresh**: Open and Reload download the
   whole segmentation from the server at full resolution, bypassing the
   cache, because someone may have changed it. It is held in memory, so this
