@@ -1,4 +1,4 @@
-"""Dock widget: open Neuroglancer links and GCS volumes, edit, save, share."""
+"""Dock widget: open Neuroglancer links and GCS volumes, save edits, share."""
 
 from __future__ import annotations
 
@@ -38,9 +38,6 @@ class GCSWidget(QWidget):
         self.open_button = QPushButton("Open")
         self.open_button.clicked.connect(self.open)
 
-        self.edit_button = QPushButton("Edit selected layer")
-        self.edit_button.setToolTip("Load the selected segmentation as an editable Labels layer")
-        self.edit_button.clicked.connect(self.edit)
         self.save_button = QPushButton("Save")
         self.save_button.setToolTip("Write the changed chunks back to where the layer was opened from")
         self.save_button.clicked.connect(self.save)
@@ -48,7 +45,7 @@ class GCSWidget(QWidget):
         self.save_as_button.setToolTip("Write the selected Labels layer to a new precomputed volume")
         self.save_as_button.clicked.connect(self.save_as)
         self.reload_button = QPushButton("Reload selected layer")
-        self.reload_button.setToolTip("Forget cached chunks and read the layer from the server again")
+        self.reload_button.setToolTip("Read the layer from the server again, for when someone else changed it")
         self.reload_button.clicked.connect(self.reload)
 
         self.link_button = QPushButton("Copy Neuroglancer link")
@@ -65,10 +62,9 @@ class GCSWidget(QWidget):
 
         edit_box = QGroupBox("Edit")
         grid = QGridLayout(edit_box)
-        grid.addWidget(self.edit_button, 0, 0)
-        grid.addWidget(self.reload_button, 0, 1)
-        grid.addWidget(self.save_button, 1, 0)
-        grid.addWidget(self.save_as_button, 1, 1)
+        grid.addWidget(self.save_button, 0, 0)
+        grid.addWidget(self.save_as_button, 0, 1)
+        grid.addWidget(self.reload_button, 1, 0, 1, 2)
 
         share_box = QGroupBox("Share")
         form = QFormLayout(share_box)
@@ -84,7 +80,6 @@ class GCSWidget(QWidget):
 
         self._buttons = [
             self.open_button,
-            self.edit_button,
             self.save_button,
             self.save_as_button,
             self.reload_button,
@@ -105,14 +100,12 @@ class GCSWidget(QWidget):
     def _update_buttons(self, event=None) -> None:
         busy = self._worker is not None
         layer = self.viewer.layers.selection.active
-        streamed = layer is not None and bool((layer.metadata.get(ops.KEY) or {}).get("source"))
-        editable = layer is not None and ops.is_editable_copy(layer)
+        from_gcs = layer is not None and bool((layer.metadata.get(ops.KEY) or {}).get("source"))
         is_labels = isinstance(layer, Labels)
         self.open_button.setEnabled(not busy)
-        self.edit_button.setEnabled(not busy and (ops.source_of(layer) is not None if layer else False))
-        self.save_button.setEnabled(not busy and editable)
+        self.save_button.setEnabled(not busy and ops.is_gcs_segmentation(layer))
         self.save_as_button.setEnabled(not busy and is_labels and not getattr(layer, "multiscale", False))
-        self.reload_button.setEnabled(not busy and streamed)
+        self.reload_button.setEnabled(not busy and from_gcs)
         self.link_button.setEnabled(not busy)
 
     def _run(self, message: str, work: Callable, done: Callable) -> None:
@@ -158,30 +151,6 @@ class GCSWidget(QWidget):
 
         self._run("Opening…", lambda: ops.prepare_open(text), done)
 
-    def edit(self) -> None:
-        layer = self.viewer.layers.selection.active
-        if layer is None:
-            self._say("Select a segmentation layer opened from GCS.")
-            return
-        if ops.is_editable_copy(layer):
-            if ops.has_unsaved_changes(layer) and not self._confirm(
-                "Discard unsaved changes and reload from the server?"
-            ):
-                return
-            path = layer.metadata[ops.KEY]["source"]
-        else:
-            path = ops.source_of(layer)
-            if path is None:
-                self._say("Select a segmentation layer opened from GCS.")
-                return
-
-        def done(result):
-            begin, end, data = result
-            ops.apply_edit(self.viewer, layer, path, begin, end, data)
-            self._say(f"Editing {path}. Paint, then Save.")
-
-        self._run("Downloading the volume to edit…", lambda: ops.prepare_edit(path), done)
-
     def save(self) -> None:
         try:
             job = ops.prepare_save(self.viewer.layers.selection.active)
@@ -190,7 +159,7 @@ class GCSWidget(QWidget):
             return
 
         def done(count):
-            ops.finish_save(self.viewer, job)
+            ops.finish_save(job)
             self._say(f"Saved {count} changed chunk(s) to {job.path}." if count else "No changes to save.")
 
         self._run("Saving…", lambda: ops.run_save(job), done)
@@ -213,27 +182,27 @@ class GCSWidget(QWidget):
             return
 
         def done(count):
-            ops.finish_save(self.viewer, job)
+            ops.finish_save(job)
             self._say(f"Created {job.path} and wrote {count} chunk(s). Save now writes there.")
 
         self._run("Creating the new volume…", lambda: ops.run_save_as(job), done)
 
     def reload(self) -> None:
         layer = self.viewer.layers.selection.active
-        if layer is not None and ops.is_editable_copy(layer):
-            self.edit()  # an edit copy reloads from the server
-            return
         try:
-            path = ops.reload_target(layer)
+            target = ops.prepare_reload(layer)
         except Exception as exc:
             self._fail(exc)
             return
+        if ops.is_gcs_segmentation(layer) and ops.has_unsaved_changes(layer):
+            if not self._confirm("Discard unsaved changes and reload from the server?"):
+                return
 
-        def done(meta):
-            ops.apply_reload(layer, meta)
+        def done(fresh):
+            ops.apply_reload(layer, fresh)
             self._say(f"Reloaded {layer.name} from the server.")
 
-        self._run("Reloading…", lambda: ops.run_reload(path), done)
+        self._run("Reloading…", lambda: ops.run_reload(*target), done)
 
     def copy_link(self) -> None:
         try:

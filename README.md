@@ -6,11 +6,11 @@ back, and share what you see as a Neuroglancer link.
 
 - **Open a Neuroglancer link**: paste a link and its image and segmentation
   layers open at the same position and zoom.
-- **Stream like Neuroglancer**: images and segmentations are read lazily,
-  only the visible part, at the resolution that fits the zoom. Downloaded
-  chunks are kept in a disk cache, so they are not downloaded twice.
-- **Edit and save in place**: load a segmentation as an editable Labels
-  layer, paint, and save. Only the chunks you changed are uploaded.
+- **Stream images like Neuroglancer**: images are read lazily, only the
+  visible part, at the resolution that fits the zoom. Downloaded chunks are
+  kept in a disk cache, so they are not downloaded twice.
+- **Edit and save in place**: segmentations open as editable Labels layers.
+  Paint where you are and save. Only the chunks you changed are uploaded.
 - **Save as a new volume**: write a Labels layer to a new precomputed volume
   on the same grid as the data it was drawn on.
 - **Copy a Neuroglancer link**: turn the current layers and position back
@@ -54,10 +54,9 @@ Open the widget from **Plugins → GCS / Neuroglancer**.
 | Button | What it does |
 |---|---|
 | **Open** | Opens a Neuroglancer link or a `gs://…` path. Links to a state file (`#!gs://bucket/state.json`) work too. |
-| **Edit selected layer** | Loads the selected segmentation as an editable Labels layer named `… (edit)` and hides the streamed one. The whole volume is downloaded. On an edit layer, it reloads it from the server. |
-| **Save** | Uploads the chunks of the edit layer that changed since it was loaded or last saved, to the volume it came from. |
+| **Save** | Uploads the chunks of the selected segmentation that changed since it was opened or last saved, to the volume it came from. |
 | **Save as…** | Writes the selected Labels layer to a new precomputed volume. For a Labels layer you created yourself, the grid comes from the first GCS layer in the viewer, so draw it at the same scale. After this, **Save** writes to the new volume. |
-| **Reload selected layer** | Forgets the cached chunks of a streamed layer and reads it again, for when someone else changed the data. |
+| **Reload selected layer** | Reads the selected layer from the server again, for when someone else changed the data. For a segmentation with unsaved changes, it asks first. |
 | **Copy Neuroglancer link** | Copies a link for the current GCS layers at the current position and zoom. Other layers are left out, with a notice. |
 
 You can also open data without the widget:
@@ -81,12 +80,12 @@ are shifted by half a voxel.
 | Neuroglancer | napari |
 |---|---|
 | image layer (precomputed) | Image, streamed, with the `normalized` contrast range |
-| segmentation layer (precomputed) | Labels, streamed and read-only until you press Edit |
+| segmentation layer (precomputed) | Labels, downloaded whole and editable |
 | position, zoom, selected layer, visibility | the same |
 
 Annotations, custom shaders, meshes, skeletons and layouts are not carried
-over, in either direction. Sources
-other than precomputed (zarr, n5, …) are skipped with a notice.
+over, in either direction. Sources other than precomputed (zarr, n5, …) are
+skipped with a notice.
 
 ## Settings
 
@@ -97,16 +96,16 @@ other than precomputed (zarr, n5, …) are skipped with a notice.
 
 ## Notes and limits
 
-- **Edits are read fresh**: Edit always downloads the volume from the
-  server, bypassing the cache, because a copy being edited may have changed.
+- **Segmentations are read whole and fresh**: Open and Reload download the
+  whole segmentation from the server at full resolution, bypassing the
+  cache, because someone may have changed it. It is held in memory, so this
+  is meant for volumes that fit in RAM.
 - **Saved chunks are not cached by browsers**: chunks are uploaded with
   `Cache-Control: no-cache`, so Neuroglancer shows the latest save.
 - **Only the finest resolution is saved**: if the volume you save into has
-  coarser levels, they are not regenerated and show the old data when zoomed
-  out.
+  coarser levels, they are not regenerated and Neuroglancer shows the old
+  data when zoomed out.
 - **Saving into sharded volumes is not supported**; reading them is.
-- **The volume being edited is held in memory**, so Edit is meant for
-  volumes that fit in RAM.
 
 ## License
 
