@@ -93,6 +93,10 @@ class GCSWidget(QWidget):
         self.source.returnPressed.connect(self.open)
         self.open_button = QPushButton("Open")
         self.open_button.clicked.connect(self.open)
+        self.resolution = QLabel("")
+        self.resolution.setToolTip(
+            "Coordinates are Neuroglancer's: voxel numbers, shown by napari in (z, y, x) order"
+        )
 
         self.save_button = QPushButton("Save")
         self.save_button.setToolTip("Write the changed chunks back to where the layer was opened from")
@@ -119,9 +123,12 @@ class GCSWidget(QWidget):
         self._clear_status.timeout.connect(lambda: self.status.setText(""))
 
         open_box = QGroupBox("Open")
-        row = QHBoxLayout(open_box)
+        open_layout = QVBoxLayout(open_box)
+        row = QHBoxLayout()
         row.addWidget(self.source)
         row.addWidget(self.open_button)
+        open_layout.addLayout(row)
+        open_layout.addWidget(self.resolution)
 
         edit_box = QGroupBox("Edit")
         grid = QGridLayout(edit_box)
@@ -153,7 +160,11 @@ class GCSWidget(QWidget):
             self.link_button,
         ]
         self.viewer.layers.selection.events.active.connect(self._update_buttons)
+        self.viewer.layers.selection.events.active.connect(self._update_resolution)
+        self.viewer.layers.events.inserted.connect(self._update_resolution)
+        self.viewer.layers.events.removed.connect(self._update_resolution)
         self._update_buttons()
+        self._update_resolution()
 
         self._watch = _StreamWatch(self)
         self._watch.register()
@@ -195,6 +206,26 @@ class GCSWidget(QWidget):
     def _fail(self, error: Exception) -> None:
         self._say(f"Error: {error}")
         show_error(f"napari-gcs: {error}")
+
+    def _update_resolution(self, event=None) -> None:
+        """Show the voxel size of the selected GCS layer (or the first one)."""
+        layers = [self.viewer.layers.selection.active, *self.viewer.layers]
+        md = next(
+            (l.metadata[ops.KEY] for l in layers if l is not None and (l.metadata.get(ops.KEY) or {}).get("resolution_zyx")),
+            None,
+        )
+        if md is None:
+            self.resolution.setText("")
+            return
+
+        def xyz(zyx) -> str:
+            z, y, x = zyx
+            return f"x {x:g}, y {y:g}, z {z:g} nm"
+
+        lines = [f"Resolution: {xyz(md['resolution_zyx'])}"]
+        if tuple(md["unit_zyx"]) != tuple(md["resolution_zyx"]):
+            lines.append(f"Coordinate unit: {xyz(md['unit_zyx'])}")
+        self.resolution.setText("\n".join(lines))
 
     def _update_buttons(self, event=None) -> None:
         busy = self._worker is not None
@@ -252,7 +283,8 @@ class GCSWidget(QWidget):
             lines = [f"Opened {len(added)} layer(s)."] + result.warnings
             self._say("\n".join(lines))
 
-        self._run("Opening…", lambda: ops.prepare_open(text), done)
+        unit = ops.viewer_unit(self.viewer)  # line new layers up with the ones already open
+        self._run("Opening…", lambda: ops.prepare_open(text, unit), done)
 
     def save(self) -> None:
         try:

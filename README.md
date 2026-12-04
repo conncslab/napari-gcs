@@ -69,12 +69,6 @@ viewer.open("https://neuroglancer-demo.appspot.com/#!{...}", plugin="napari-gcs"
 `viewer.open` accepts paths with a host (`gs://bucket/…`, `s3://bucket/…`,
 links). For local `file:///…` volumes, use the widget.
 
-### Coordinates
-
-Layers are placed in nanometres, axes (z, y, x), exactly where Neuroglancer
-puts them: voxel *i* covers `[i, i+1) × resolution`, so napari's pixel centres
-are shifted by half a voxel.
-
 ### What a link carries over
 
 | Neuroglancer | napari |

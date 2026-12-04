@@ -89,17 +89,6 @@ class VolumeMeta:
         return (z, y, x)
 
     @property
-    def translate_zyx(self) -> tuple[float, float, float]:
-        """World position (nm) of the centre of the first voxel.
-
-        Neuroglancer puts voxel i at [i, i+1) * resolution; napari puts the
-        centre of pixel i at i * scale + translate. The half-voxel shift keeps
-        both viewers on the same coordinates.
-        """
-        (rx, ry, rz), (ox, oy, oz) = self.base.resolution, self.base.voxel_offset
-        return ((oz + 0.5) * rz, (oy + 0.5) * ry, (ox + 0.5) * rx)
-
-    @property
     def start(self) -> XYZ:
         return self.base.voxel_offset
 

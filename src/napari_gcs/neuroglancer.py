@@ -45,6 +45,7 @@ class ViewerState:
     nm_per_pixel: float | None = None
     selected_layer: str | None = None
     raw: dict = field(default_factory=dict)
+    unit_nm: tuple = (None, None, None)  # nm per coordinate unit (z, y, x), None if not given
 
 
 # ---------------------------------------------------------------- reading
@@ -184,7 +185,8 @@ def parse_state(state: dict) -> ViewerState:
         )
 
     selected = (state.get("selectedLayer") or {}).get("layer")
-    return ViewerState(layers, position, nm_per_pixel, selected, state)
+    unit = tuple(scales.get(axis) for axis in ("z", "y", "x"))
+    return ViewerState(layers, position, nm_per_pixel, selected, state, unit)
 
 
 # ---------------------------------------------------------------- writing
