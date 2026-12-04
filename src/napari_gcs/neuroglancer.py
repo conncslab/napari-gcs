@@ -15,7 +15,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-DEFAULT_NEUROGLANCER_URL = "https://neuroglancer-demo.appspot.com/"
+DEFAULT_NEUROGLANCER_URL = "https://spelunker.cave-explorer.org/"
 
 # Multipliers from a Neuroglancer length unit to nanometres.
 _UNIT_TO_NM = {"m": 1e9, "mm": 1e6, "um": 1e3, "µm": 1e3, "nm": 1.0, "pm": 1e-3}

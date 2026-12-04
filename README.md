@@ -53,7 +53,7 @@ Open the widget from **Plugins → GCS / Neuroglancer**.
 
 | Button | What it does |
 |---|---|
-| **Open** | Opens a Neuroglancer link or a `gs://…` path. Links to a state file (`#!gs://bucket/state.json`) work too. |
+| **Open** | Opens a Neuroglancer link or a `gs://…` path. Paste the long link from the browser's address bar, not a short link made with the Share button (`#!middleauth+https://…`), which napari cannot read. Links to a state file (`#!gs://bucket/state.json`) work too. |
 | **Save** | Uploads the chunks of the selected segmentation that changed since it was opened or last saved, to the volume it came from. |
 | **Save as…** | Writes the selected Labels layer to a new precomputed volume. For a Labels layer you created yourself, the grid comes from the first GCS layer in the viewer, so draw it at the same scale. After this, **Save** writes to the new volume. |
 | **Reload selected layer** | Reads the selected layer from the server again, for when someone else changed the data. For a segmentation with unsaved changes, it asks first. |
@@ -63,7 +63,7 @@ You can also open data without the widget:
 
 ```python
 viewer.open("gs://bucket/project/raw/fov_01", plugin="napari-gcs")
-viewer.open("https://neuroglancer-demo.appspot.com/#!{...}", plugin="napari-gcs")
+viewer.open("https://spelunker.cave-explorer.org/#!{...}", plugin="napari-gcs")
 ```
 
 `viewer.open` accepts paths with a host (`gs://bucket/…`, `s3://bucket/…`,
@@ -86,7 +86,7 @@ skipped with a notice.
 | Environment variable | Default | Meaning |
 |---|---|---|
 | `NAPARI_GCS_CACHE` | `~/.cache/napari-gcs` | Disk cache for downloaded chunks |
-| `NAPARI_GCS_NEUROGLANCER_URL` | `https://neuroglancer-demo.appspot.com/` | Neuroglancer app used in copied links (also editable in the widget) |
+| `NAPARI_GCS_NEUROGLANCER_URL` | `https://spelunker.cave-explorer.org/` | Neuroglancer app used in copied links (also editable in the widget) |
 
 ## Notes and limits
 
